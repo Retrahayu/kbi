@@ -712,14 +712,10 @@ A comprehensive adversarial security evaluation identified the following threat 
 
 _Auto-generated from the last commits on `main` by `pnpm docs:changes` — do not edit by hand._
 
-- `a67f48c` · 2026-11-30 · fix(ui): explain that a service must exist before saving a schedule row
-- `b84ae25` · 2026-11-30 · feat(schedule): admin editor for opening hours; harden legacy import
-- `a169b23` · 2026-11-30 · feat!: cut over to Neon Postgres + S3 and close the storage/audit gaps
-- `9a4ef48` · 2026-11-04 · fix(ops): refuse to deploy when HEAD is not on origin/main
-- `a98a149` · 2026-11-04 · feat(ops): install the systemd unit from the repo during deploy when it changes
-- `4d1c00d` · 2026-11-03 · fix(ops): run the service unprivileged with secrets outside the tree; unblock CI
-- `de183f4` · 2026-11-03 · fix(security): bind loopback and trust only the loopback proxy
-- `2142d18` · 2026-11-03 · fix(audit): stop logging patient names, and audit the remaining admin mutations
+- `537ab50` · 2026-11-30 · feat(schedule): admin schedule editor + hardened legacy import
+- `e9938b1` · 2026-11-30 · Sync PrimeCare codebase and README to the Neon Postgres + S3 cutover
+- `438bfaf` · 2026-08-29 · Clone primecare-clinic-reimagined repository content
+- `9a74b1e` · 2026-08-29 · Initial commit
 <!-- recent-changes:end -->
 
 ## Contributing
