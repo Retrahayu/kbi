@@ -712,11 +712,14 @@ A comprehensive adversarial security evaluation identified the following threat 
 
 _Auto-generated from the last commits on `main` by `pnpm docs:changes` — do not edit by hand._
 
-- `6061b2a` · 2026-12-01 · feat(ui): users page in sidebar; local admin renamed to Norman
-- `537ab50` · 2026-11-30 · feat(schedule): admin schedule editor + hardened legacy import
-- `e9938b1` · 2026-11-30 · Sync PrimeCare codebase and README to the Neon Postgres + S3 cutover
-- `438bfaf` · 2026-08-29 · Clone primecare-clinic-reimagined repository content
-- `9a74b1e` · 2026-08-29 · Initial commit
+- `0582477` · 2026-12-01 · refactor(ui): move appointment follow-up onto the OSD operations page
+- `655a19d` · 2026-12-01 · refactor(ui): move user management to its own sidebar page; rename owner
+- `83f2256` · 2026-12-01 · fix(auth): stale plain cookie no longer shadows the \_\_Host- session
+- `1ecc44c` · 2026-12-01 · feat(ops): allow an explicitly short admin credential with --allow-short
+- `0d37dbc` · 2026-11-30 · fix(ops): write rotated admin hash to the env file production reads
+- `a67f48c` · 2026-11-30 · fix(ui): explain that a service must exist before saving a schedule row
+- `b84ae25` · 2026-11-30 · feat(schedule): admin editor for opening hours; harden legacy import
+- `a169b23` · 2026-11-30 · feat!: cut over to Neon Postgres + S3 and close the storage/audit gaps
 <!-- recent-changes:end -->
 
 ## Contributing
