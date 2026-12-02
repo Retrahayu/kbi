@@ -2,7 +2,7 @@
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-blue?logo=typescript)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-244%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/Tests-243%20passing-brightgreen)](#testing)
 
 A production-hardened, full-stack TypeScript platform that runs both the public face and the daily operations of **Klinik Berkat Insani**, a healthcare clinic in Kotabaru, Kalimantan Selatan, Indonesia. A single codebase serves the marketing website, online appointment booking with layered anti-spam defenses, a WhatsApp follow-up workflow for staff, a waiting-room patient queue display, patient records management, and a complete admin CMS — all exposed through a type-safe tRPC API, persisted in Neon Postgres, shipped as one Node binary, and supervised in production by systemd units covering encrypted backups, restore drills, boot self-checks, and uptime watchdogs.
 
@@ -619,7 +619,7 @@ A codebase verification pass was executed against the live repository on **2026-
 
 | Claim / Specification                      | Target in Codebase                          | Verification Method                                                                   |     Status      | Notes                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------- | :-------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Unit & Integration Tests**               | 244 passing (29 files)           | `vitest run`                                                                          | ✅ **Verified** | 244 passed across 29 test files, in ~12.1s (2026-11-29 re-run).                                                                                                                                                                                                                                                                   |
+| **Unit & Integration Tests**               | 243 passing, 1 skipped (29 files)           | `vitest run`                                                                          | ✅ **Verified** | 243 passed, 1 skipped across 29 test files, in ~12.1s (2026-11-29 re-run).                                                                                                                                                                                                                                                                   |
 | **Type Checking**                          | Strict TypeScript 7                         | `tsc --noEmit`                                                                        | ✅ **Verified** | 0 errors across frontend and backend modules.                                                                                                                                                                                                                                                                                                |
 | **Production Build**                       | Client + Server bundles                     | `pnpm build`                                                                          | ✅ **Verified** | Vite client bundle (`dist/public/`) and esbuild ESM server (`dist/index.js`) generate cleanly.                                                                                                                                                                                                                                               |
 | **Database Schema**                        | 12 Postgres tables                          | `drizzle/schema.ts`                                                                   | ✅ **Verified** | Exactly 12 tables: `users`, `clinic_profiles`, `clinicians` (deprecated), `services`, `media_assets`, `appointment_requests`, `whatsapp_follow_up_activities`, `whatsapp_signature_templates`, `queue_entries`, `opening_schedules` (deprecated), `osd_settings`, `audit_logs`.                                                              |
@@ -717,15 +717,14 @@ A comprehensive adversarial security evaluation identified the following threat 
 
 _Auto-generated from the last commits on `main` by `pnpm docs:changes` — do not edit by hand._
 
-- `935684b` · 2026-12-02 · fix(users): least-privilege default role
-- `cccca5a` · 2026-12-02 · feat(users): local account create/edit/delete + DB-backed login
-- `3f87c0f` · 2026-12-01 · chore(quality): due-diligence pass (typed panel, shared signature default, auth regression test)
-- `65e42d3` · 2026-12-01 · feat(ui): appointment follow-up moves to /admin/osd
-- `6061b2a` · 2026-12-01 · feat(ui): users page in sidebar; local admin renamed to Norman
-- `537ab50` · 2026-11-30 · feat(schedule): admin schedule editor + hardened legacy import
-- `e9938b1` · 2026-11-30 · Sync PrimeCare codebase and README to the Neon Postgres + S3 cutover
-- `438bfaf` · 2026-08-29 · Clone primecare-clinic-reimagined repository content
-- `9a74b1e` · 2026-08-29 · Initial commit
+- `a360622` · 2026-12-02 · docs: test count reflects the conditional Turnstile-skip run
+- `805b789` · 2026-12-02 · docs(users-ui): explain bootstrap account and how to rotate it
+- `e32582f` · 2026-12-02 · fix(users): default new accounts to the least-privilege role
+- `e398310` · 2026-12-02 · fix(auth): keep the bootstrap upsert out of attemptLocalLogin
+- `b8f1ed9` · 2026-12-02 · feat(users): create, edit and delete local accounts
+- `b761b9b` · 2026-12-01 · chore(quality): due-diligence pass on the admin refactor
+- `0582477` · 2026-12-01 · refactor(ui): move appointment follow-up onto the OSD operations page
+- `655a19d` · 2026-12-01 · refactor(ui): move user management to its own sidebar page; rename owner
 <!-- recent-changes:end -->
 
 ## Contributing
