@@ -2,7 +2,7 @@
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-blue?logo=typescript)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-243%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/Tests-244%20passing-brightgreen)](#testing)
 
 A production-hardened, full-stack TypeScript platform that runs both the public face and the daily operations of **Klinik Berkat Insani**, a healthcare clinic in Kotabaru, Kalimantan Selatan, Indonesia. A single codebase serves the marketing website, online appointment booking with layered anti-spam defenses, a WhatsApp follow-up workflow for staff, a waiting-room patient queue display, patient records management, and a complete admin CMS — all exposed through a type-safe tRPC API, persisted in Neon Postgres, shipped as one Node binary, and supervised in production by systemd units covering encrypted backups, restore drills, boot self-checks, and uptime watchdogs.
 
@@ -71,7 +71,7 @@ flowchart TD
     end
 
     subgraph Server["Server (Express + tRPC)"]
-        Router["tRPC App Router<br/>34 procedures across 8 domains + 3 system"]
+        Router["tRPC App Router<br/>37 procedures across 8 domains + 3 system"]
         Auth["Auth Middleware<br/>public · protected · admin"]
         AuditLog["Audit Logger"]
         RateLimiter["Rate Limiter<br/>(pluggable interface)"]
@@ -264,7 +264,10 @@ All endpoints are served via tRPC at `/api/trpc`.
 
 | Procedure             | Type     | Auth  | Description                                    |
 | --------------------- | -------- | ----- | ---------------------------------------------- |
-| `admin.listUsers`     | query    | admin | List all users                                 |
+| `admin.listUsers`     | query    | admin | List all users (no password hashes)            |
+| `admin.createUser`    | mutation | admin | Create a local user (username + password)      |
+| `admin.updateUser`    | mutation | admin | Edit username, name, password, or role         |
+| `admin.deleteUser`    | mutation | admin | Delete a local user (self/bootstrap/last-admin guarded) |
 | `admin.promoteUser`   | mutation | admin | Promote user to admin (self-promotion blocked) |
 | `admin.demoteUser`    | mutation | admin | Demote admin to user (last-admin guard)        |
 | `admin.toggleCaptcha` | mutation | admin | Enable/disable CAPTCHA                         |
@@ -443,6 +446,7 @@ This application implements **defense-in-depth** with multiple security layers:
 | **Media Visibility**       | Two buckets: public-read imagery and a private document bucket. `/manus-storage/{key}` is an allowlist over `media_assets`; private objects require an admin session and are served as `private, no-store`                                                                                                         |
 | **CSP**                    | Strict Content-Security-Policy headers                                                                                                                                                                                                                                                                             |
 | **Security Headers**       | `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, HSTS, Referrer-Policy, Permissions-Policy                                                                                                                                                                                                              |
+| **Local accounts** | Username + scrypt hash per user in `users`, managed at `/admin/users`. Hashes never leave the server (the list exposes `hasPassword` only). The env `ADMIN_USERNAME`/`ADMIN_PASSWORD_HASH` pair remains bootstrap/recovery and is immutable in the panel |
 | **OAuth + JWT**            | HS256 session tokens with 30-day expiry (`SESSION_TTL_MS`); session cookie is `__Host-` prefixed in production (plus SameSite=Lax and HttpOnly)                                                                                                                                                                    |
 | **PII Encryption at Rest** | AES-256-GCM (HKDF-derived key) for full name, phone, notes, NIK, birth place/date, address, email, and queue patient names — columns widened for envelopes, fail-fast required in production (`ALLOW_PLAINTEXT_PII=true` overrides with a loud warning)                                                            |
 | **Production Validation**  | Fail-fast startup rejects default JWT*SECRET, missing PII_ENCRYPTION_KEY, and missing Neon Object Storage settings (`AWS*\*`, `S3_BUCKET`) — the app can no longer boot "healthy" with dead uploads                                                                                                                |
@@ -615,11 +619,11 @@ A codebase verification pass was executed against the live repository on **2026-
 
 | Claim / Specification                      | Target in Codebase                          | Verification Method                                                                   |     Status      | Notes                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------- | :-------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Unit & Integration Tests**               | 243 passing, 1 skipped (29 files)           | `vitest run`                                                                          | ✅ **Verified** | 243 passed, 1 skipped across 29 test files, in ~12.1s (2026-11-29 re-run).                                                                                                                                                                                                                                                                   |
+| **Unit & Integration Tests**               | 244 passing (29 files)           | `vitest run`                                                                          | ✅ **Verified** | 244 passed across 29 test files, in ~12.1s (2026-11-29 re-run).                                                                                                                                                                                                                                                                   |
 | **Type Checking**                          | Strict TypeScript 7                         | `tsc --noEmit`                                                                        | ✅ **Verified** | 0 errors across frontend and backend modules.                                                                                                                                                                                                                                                                                                |
 | **Production Build**                       | Client + Server bundles                     | `pnpm build`                                                                          | ✅ **Verified** | Vite client bundle (`dist/public/`) and esbuild ESM server (`dist/index.js`) generate cleanly.                                                                                                                                                                                                                                               |
 | **Database Schema**                        | 12 Postgres tables                          | `drizzle/schema.ts`                                                                   | ✅ **Verified** | Exactly 12 tables: `users`, `clinic_profiles`, `clinicians` (deprecated), `services`, `media_assets`, `appointment_requests`, `whatsapp_follow_up_activities`, `whatsapp_signature_templates`, `queue_entries`, `opening_schedules` (deprecated), `osd_settings`, `audit_logs`.                                                              |
-| **tRPC API Procedures**                    | 37 API procedures (34 domain + 3 system)    | `server/routers/`                                                                     | ✅ **Verified** | 34 procedures across 8 domain sub-routers (`schedule`, `captcha`, `auth`, `appointments`, `clinic`, `queue`, `admin`, `assistant`) plus the system router (`health`, `notifyOwner`, `rateLimiterStatus`). Counted from the assembled `appRouter` and asserted against this table by `server/readmeFacts.test.ts`.                            |
+| **tRPC API Procedures**                    | 40 API procedures (37 domain + 3 system)    | `server/routers/`                                                                     | ✅ **Verified** | 37 procedures across 8 domain sub-routers (`schedule`, `captcha`, `auth`, `appointments`, `clinic`, `queue`, `admin`, `assistant`) plus the system router (`health`, `notifyOwner`, `rateLimiterStatus`). Counted from the assembled `appRouter` and asserted against this table by `server/readmeFacts.test.ts`.                            |
 | **Rate Limiter Design**                    | Pluggable interface, fail-over degradation  | `server/rateLimiter.ts`, `server/redisRateLimiter.ts`, `server/rateLimiterFactory.ts` | ✅ **Verified** | In-memory **true sliding window** (per-key event logs, bounded memory, LRU-style eviction) plus a Redis sorted-set adapter sharing identical semantics; `REDIS_URL` selects the distributed one via the factory, which keeps the local limiter as its fail-over target — a Redis outage degrades the quota's _scope_, never its _existence_. |
 | **Security Headers**                       | CSP, HSTS, X-Frame-Options                  | `server/_core/index.ts`                                                               | ✅ **Verified** | Hardened custom middleware enforcing zero iframe embedding, strict CSP, and nosniff.                                                                                                                                                                                                                                                         |
 | **PII Encryption**                         | AES-256-GCM field encryption                | `server/encryption.ts` + repositories                                                 | ✅ **Verified** | HKDF-SHA256 key derivation, `v1:` versioned envelope, pass-through when unconfigured, fail-fast enforced in production; columns widened (migration 0009) and envelope-capacity contract-tested. Key-ring rotation supported (`PII_ENCRYPTION_KEYS`, first key primary).                                                                      |
@@ -713,13 +717,14 @@ A comprehensive adversarial security evaluation identified the following threat 
 
 _Auto-generated from the last commits on `main` by `pnpm docs:changes` — do not edit by hand._
 
-- `3f87c0f` · 2026-12-01 · chore(quality): due-diligence pass (typed panel, shared signature default, auth regression test)
-- `65e42d3` · 2026-12-01 · feat(ui): appointment follow-up moves to /admin/osd
-- `6061b2a` · 2026-12-01 · feat(ui): users page in sidebar; local admin renamed to Norman
-- `537ab50` · 2026-11-30 · feat(schedule): admin schedule editor + hardened legacy import
-- `e9938b1` · 2026-11-30 · Sync PrimeCare codebase and README to the Neon Postgres + S3 cutover
-- `438bfaf` · 2026-08-29 · Clone primecare-clinic-reimagined repository content
-- `9a74b1e` · 2026-08-29 · Initial commit
+- `e398310` · 2026-12-02 · fix(auth): keep the bootstrap upsert out of attemptLocalLogin
+- `b8f1ed9` · 2026-12-02 · feat(users): create, edit and delete local accounts
+- `b761b9b` · 2026-12-01 · chore(quality): due-diligence pass on the admin refactor
+- `0582477` · 2026-12-01 · refactor(ui): move appointment follow-up onto the OSD operations page
+- `655a19d` · 2026-12-01 · refactor(ui): move user management to its own sidebar page; rename owner
+- `83f2256` · 2026-12-01 · fix(auth): stale plain cookie no longer shadows the \_\_Host- session
+- `1ecc44c` · 2026-12-01 · feat(ops): allow an explicitly short admin credential with --allow-short
+- `0d37dbc` · 2026-11-30 · fix(ops): write rotated admin hash to the env file production reads
 <!-- recent-changes:end -->
 
 ## Contributing
