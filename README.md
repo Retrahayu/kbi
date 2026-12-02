@@ -717,14 +717,14 @@ A comprehensive adversarial security evaluation identified the following threat 
 
 _Auto-generated from the last commits on `main` by `pnpm docs:changes` — do not edit by hand._
 
-- `e398310` · 2026-12-02 · fix(auth): keep the bootstrap upsert out of attemptLocalLogin
-- `b8f1ed9` · 2026-12-02 · feat(users): create, edit and delete local accounts
-- `b761b9b` · 2026-12-01 · chore(quality): due-diligence pass on the admin refactor
-- `0582477` · 2026-12-01 · refactor(ui): move appointment follow-up onto the OSD operations page
-- `655a19d` · 2026-12-01 · refactor(ui): move user management to its own sidebar page; rename owner
-- `83f2256` · 2026-12-01 · fix(auth): stale plain cookie no longer shadows the \_\_Host- session
-- `1ecc44c` · 2026-12-01 · feat(ops): allow an explicitly short admin credential with --allow-short
-- `0d37dbc` · 2026-11-30 · fix(ops): write rotated admin hash to the env file production reads
+- `cccca5a` · 2026-12-02 · feat(users): local account create/edit/delete + DB-backed login
+- `3f87c0f` · 2026-12-01 · chore(quality): due-diligence pass (typed panel, shared signature default, auth regression test)
+- `65e42d3` · 2026-12-01 · feat(ui): appointment follow-up moves to /admin/osd
+- `6061b2a` · 2026-12-01 · feat(ui): users page in sidebar; local admin renamed to Norman
+- `537ab50` · 2026-11-30 · feat(schedule): admin schedule editor + hardened legacy import
+- `e9938b1` · 2026-11-30 · Sync PrimeCare codebase and README to the Neon Postgres + S3 cutover
+- `438bfaf` · 2026-08-29 · Clone primecare-clinic-reimagined repository content
+- `9a74b1e` · 2026-08-29 · Initial commit
 <!-- recent-changes:end -->
 
 ## Contributing
