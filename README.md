@@ -2,7 +2,7 @@
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-blue?logo=typescript)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-243%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/Tests-347%20passing-brightgreen)](#testing)
 
 A production-hardened, full-stack TypeScript platform that runs both the public face and the daily operations of **Klinik Berkat Insani**, a healthcare clinic in Kotabaru, Kalimantan Selatan, Indonesia. A single codebase serves the marketing website, online appointment booking with layered anti-spam defenses, a WhatsApp follow-up workflow for staff, a waiting-room patient queue display, patient records management, and a complete admin CMS — all exposed through a type-safe tRPC API, persisted in Neon Postgres, shipped as one Node binary, and supervised in production by systemd units covering encrypted backups, restore drills, boot self-checks, and uptime watchdogs.
 
@@ -79,7 +79,7 @@ flowchart TD
 
     subgraph Data["Data Layer"]
         Drizzle["Drizzle ORM"]
-        Postgres[("Neon Postgres<br/>12 tables")]
+        Postgres[("Neon Postgres<br/>13 tables")]
         S3["S3 / Forge Storage"]
     end
 
@@ -198,14 +198,14 @@ pnpm dev
 │   ├── clinicSchedule.ts      # Schedule validation helpers
 │   ├── turnstile.ts           # Cloudflare Turnstile CAPTCHA
 │   ├── storage.ts             # S3/Forge presigned uploads
-│   └── *.test.ts              # 20 test files (incl. README↔router contract)
+│   └── *.test.ts              # 24 test files (incl. README↔router contract)
 ├── shared/                     # Shared between client & server
 │   ├── clinicSchedule.ts      # Schedule data (single source of truth)
 │   ├── const.ts               # Constants, error messages
 │   ├── _core/errors.ts        # Error class hierarchy
 │   └── types.ts               # Re-exported schema types
 ├── drizzle/                    # Database schema & migrations
-│   ├── schema.ts              # Full Postgres schema (12 tables)
+│   ├── schema.ts              # Full Postgres schema (13 tables)
 │   ├── 0000–0009*.sql         # Migration files
 │   └── meta/                  # Migration metadata
 ├── deploy/                     # Production systemd units
@@ -289,13 +289,108 @@ All endpoints are served via tRPC at `/api/trpc`.
 | Procedure            | Type     | Auth   | Description                                                            |
 | -------------------- | -------- | ------ | ---------------------------------------------------------------------- |
 | `assistant.snapshot` | query    | public | Today's open poli (WITA) + FAQ chips for the chat panel                |
-| `assistant.ask`      | mutation | public | Deterministic schedule answer (no LLM); rate-limited 30 req/min per IP |
+| `assistant.ask`      | mutation | public | Deterministic schedule answer, optionally paraphrased; 30 req/min per IP |
+
+With `REDIS_URL` set (local `redis://127.0.0.1:6379` in this deployment), the
+assistant gets a CAG cache (`server/cagCache.ts`), mirroring the Cloudflare
+Worker in `/g/sipoli`:
+
+- exact answers cached under `primecare:cag:ans:<epoch>:<date>:<sha1>`, TTL 6 h —
+  the epoch and the WITA date are in the key, so a schedule edit or midnight
+  makes stale replies unreachable without scanning keys;
+- `ask_log` as a bounded stream `primecare:cag:ask` (`MAXLEN ~ 10 000`) carrying
+  `day`, `intent`, `cached`, `llm`, `latency_ms`;
+- the knowledge pack warmed under `primecare:cag:pack:<epoch>:<date>` (TTL 5 min).
+
+Every cache call fails open to `shared/assistant/engine.ts`, so answers are
+correct with or without Redis; `assistant.ask` only gains `cached`, `llm`, and
+`model` fields. `clinic.saveSchedule` bumps `primecare:cag:pack:ver`, which
+invalidates answers by key construction. No patient or clinical data is cached.
+
+### Paraphrase layer (optional, `OPENROUTER_API_KEY`)
+
+`server/assistantParaphrase.ts` lets the model rewrite the deterministic answer;
+it never decides the facts. Measured on the free tier (2026-12-02):
+
+- **Inline budget 4 s** (`PARAPHRASE_INLINE_BUDGET_MS`). The free model answers in
+  2–8 s, so a request never waits longer than that: past the budget it returns
+  the template with `llm: "deferred"` and the in-flight call finishes in the
+  background, writing the paraphrase to the same cache key. The next patient
+  asking the same thing gets it in ~14 ms (measured) instead of waiting.
+- **Fact gate** (`paraphraseIsSafe`): numbers/times/days must be a subset of the
+  template's, polarity must survive ("tutup" may not become "buka"), and no new
+  medical vocabulary. It rejected a real hallucination during verification
+  ("…juga tersedia Minggu hingga Jumat…" — a day the template never mentioned).
+- `emergency`, `medical`, `out_of_domain`, and `fallback` intents never reach the
+  model (`llm: "skipped:intent"`).
+- Kill switch: `ASSISTANT_PARAPHRASE=off`; without `OPENROUTER_API_KEY` the
+  layer stays off entirely.
+- **Model chain.** The primary is `OPENROUTER_MODEL`; on a retryable provider
+  error (`timeout`, `rate_limit`, `unavailable`, `bad_response`) the next `:free`
+  model is tried, ordered by context length high→low from the live catalog
+  (`server/_core/openrouterCatalog.ts`, 24 h in-process cache, static snapshot as
+  fallback) and ending at `openrouter/free`. Verified: `google/gemma-4-31b-it:free`
+  (429) → `nvidia/nemotron-3-ultra:free` answered safely in 5.1 s.
+  `OPENROUTER_FALLBACK_MODELS` pins a fixed chain instead. Fact violations do
+  **not** retry another model — that would only spend more quota.
+- **No embeddings.** `output_modalities=embeddings` matches **0 of 433** catalog
+  models (free or paid), so there is no embedding endpoint to make the default; a
+  semantic cache would need its own embedding source (local ONNX multilingual
+  model, or Cloudflare Workers AI). LangCache is not provisioned on this Redis
+  Cloud account (`GET /langcache` → 404), so it is not a free option here.
+  Measure demand first with `pnpm cag:asklog` (volume, cached share, latency).
+
+### Semantic cache (Redis Stack + Workers AI, optional)
+
+`server/semanticCache.ts` adds the third CAG layer: identical wording hits the
+string cache, and a *near-duplicate* question reuses an answer already given.
+
+- Index `primecare:cag:vecidx` over `primecare:cag:vec:*` (RediSearch HNSW,
+  FLOAT32, DIM 1024, COSINE). Each entry carries `question`, `answer`, `intent`,
+  `templateHash` and lives 6 h.
+- Embeddings: Cloudflare Workers AI `@cf/baai/bge-m3` (multilingual, 1024 dims;
+  `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_AI_TOKEN`). Measured cost ≈ 0.017 neurons
+  per short question.
+- **Threshold is 0.80, not 0.92.** Measured cosine on this catalog for
+  same-answer pairs: 0.807 ("Gigi buka hari Sabtu?" vs "poli gigi hari sabtu buka
+  jam berapa?") and 0.839 ("dokter gigi sabtu buka?"); nearest different-poli
+  pair 0.559, out-of-domain 0.384. Override with `SEMANTIC_CACHE_THRESHOLD`.
+- **Cosine is not the safety net.** A hit is only served when the stored
+  `templateHash` equals the deterministic answer just computed, so a vector match
+  can never change poli, day, or hours — the score only decides whether the
+  existing *wording* is worth reusing.
+- Everything fails open: no token, no Redis module, or a slow embedding call
+  means "no semantic hit" and the request takes the normal path.
+- Ops prerequisites: `redis-stack-server` (plain `redis-server` 6.x has no search
+  module, so vector index creation and KNN search are unavailable) and a Workers AI API token. The
+  `cf` CLI OAuth token works for ad-hoc calls but expires within the hour, so it
+  is not a production credential.
+
+> **Status (2026-12-03).** Live on this host: `redis-stack-server` 7.4.0-v8 on
+> `127.0.0.1:6379` (loopback, 128 MB, no persistence; the plain `redis-server`
+> 6.0.16 unit is disabled) and Workers AI `@cf/baai/bge-m3`. Measured in
+> production: a fresh paraphrase costs **3–4 s**, the same answer asked another
+> way is served in **0.14–0.19 s** with `llm: "semantic"`; `pnpm cag:asklog`
+> shows the split (`ok` / `deferred` / `semantic`).
+
+> **Why a local instance (measured 2026-12-02).** The Redis Cloud Essentials
+> database is pinned to `us-east-1`: RTT from this host is **242 ms**
+> (`pnpm cag:probe`), which made the six-command rate limiter take **~1.47 s per
+> call** and a cached answer ~240 ms — worse than the in-memory limiter and the
+> CPU-only engine they replaced. Redis therefore runs on the VM itself
+> (`redis-stack-server` 7.4.0-v8 since the semantic layer needs RediSearch;
+> loopback only, `maxmemory 128mb`, no persistence): limiter 3 ms, cache
+> reads/writes 0–3 ms, and the Cloud database stays available
+> for control-plane work and the MCP server. Re-run `pnpm cag:probe` after any
+> change to `REDIS_URL`.
 
 ### OpenRouter (optional LLM layer)
 
 `server/_core/openrouter.ts` wraps the official `openai` SDK pointed at
 `https://openrouter.ai/api/v1` (OpenRouter's documented TypeScript path). It is
-**not** on the request path of `assistant.ask`: the schedule stays deterministic.
+**not** authoritative: `assistant.ask` computes the answer deterministically and
+may only hand that sentence to the model for a rewrite (`server/assistantParaphrase.ts`,
+budgeted at 4 s and gated by `paraphraseIsSafe`).
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-v1-...   # https://openrouter.ai/keys — never commit
@@ -304,9 +399,13 @@ pnpm openrouter:smoke "Balas satu kalimat: jam buka Poli Gigi?"
 
 - Fail-fast `OpenRouterError` codes: `missing_key`, `auth`, `credits`,
   `rate_limit`, `unavailable`, `timeout`, `bad_response`, `request`.
-- SDK retries 408/429/5xx twice with backoff; calls time out after 30 s.
-- Any LLM text used for patient-facing answers must still pass
-  `validateAgainstPack()` in `shared/assistant/engine.ts` before display.
+- Free `:free` variants are capped at **20 req/min and 50 req/day** (1 000/day
+  after a $10 top-up) and failed attempts count toward the cap — that is why the
+  paraphrase chain only walks on provider errors and never on a fact rejection.
+- SDK retries 408/429/5xx twice with backoff; calls time out after 30 s. The
+  assistant passes `maxRetries: 0` so a request path never retries.
+- Reasoning-capable free models return empty content below ~400 `max_tokens`
+  (measured: 180 → `bad_response`); the paraphrase layer budgets 400.
 
 ### System
 
@@ -332,7 +431,7 @@ pnpm openrouter:smoke "Balas satu kalimat: jam buka Poli Gigi?"
 
 ## Database Schema
 
-12 Postgres tables (`clinicians` and `opening_schedules` are deprecated — retained for migration compatibility):
+13 Postgres tables (`clinicians` and `opening_schedules` are deprecated — retained for migration compatibility):
 
 ```mermaid
 erDiagram
@@ -448,10 +547,17 @@ This application implements **defense-in-depth** with multiple security layers:
 | **Security Headers**       | `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, HSTS, Referrer-Policy, Permissions-Policy                                                                                                                                                                                                              |
 | **Local accounts** | Username + scrypt hash per user in `users`, managed at `/admin/users`. Hashes never leave the server (the list exposes `hasPassword` only). The env `ADMIN_USERNAME`/`ADMIN_PASSWORD_HASH` pair remains bootstrap/recovery and is immutable in the panel |
 | **OAuth + JWT**            | HS256 session tokens with 30-day expiry (`SESSION_TTL_MS`); session cookie is `__Host-` prefixed in production (plus SameSite=Lax and HttpOnly)                                                                                                                                                                    |
+| **Staff sign-in (Auth0)**  | Optional OIDC sign-in on top of the local accounts: authorization code + PKCE, `state` bound to a `__Host-` cookie, identity read from `/userinfo` over TLS, and an **allowlist that fails closed** (`AUTH0_ALLOWED_EMAILS` / `AUTH0_ALLOWED_DOMAIN`) — an empty allowlist means nobody, because a tenant is not an access list. Signs in through the same session cookie, so every protected procedure and the audit log are unchanged |
 | **PII Encryption at Rest** | AES-256-GCM (HKDF-derived key) for full name, phone, notes, NIK, birth place/date, address, email, and queue patient names — columns widened for envelopes, fail-fast required in production (`ALLOW_PLAINTEXT_PII=true` overrides with a loud warning)                                                            |
 | **Production Validation**  | Fail-fast startup rejects default JWT*SECRET, missing PII_ENCRYPTION_KEY, and missing Neon Object Storage settings (`AWS*\*`, `S3_BUCKET`) — the app can no longer boot "healthy" with dead uploads                                                                                                                |
 | **Data Minimization**      | No clinical notes stored; patient names redacted on public OSD                                                                                                                                                                                                                                                     |
 | **Request Tracing**        | Unique `x-request-id` on every request for log correlation                                                                                                                                                                                                                                                         |
+
+## Due diligence
+
+[`docs/DUE_DILIGENCE.md`](./docs/DUE_DILIGENCE.md) is the reviewable version of everything above: provider plans and the exact thresholds where each one breaks, data inventory and retention, what failover does and does not cover (it covers the application, **not** the database), the risk register with triggers, and the decisions behind the architecture — including the ones that were reversed after they failed in production.
+
+It also lists what is *not* verified: Neon CU-hour consumption, Auth0 MAU, Vercel bandwidth, and the cold-start drill.
 
 ## Testing
 
@@ -462,10 +568,13 @@ pnpm docs:verify   # Fail when README claims drift from the codebase
 pnpm docs:changes  # Regenerate the README "Recent Changes" block
 ```
 
-**212 tests passing (1 skipped) across 24 test files**, covering:
+**347 tests passing (1 skipped) across 39 test files**, covering:
 
 - Role resolution and admin management logic
 - Rate limiter behavior (window expiry, eviction; in-memory and Redis sorted-set)
+- Assistant CAG cache (epoch/date keying, TTLs, fail-open, degradation breaker)
+- Paraphrase fact gate (invented times/days, polarity flips, new medical advice) and inline-budget deferral
+- Semantic cache guard (template-hash match, similarity floor, fail-open) and Workers AI embeddings
 - Appointment request validation (honeypot, note normalization, rate limits)
 - CAPTCHA verification (Turnstile token + secret resolution)
 - WhatsApp follow-up constraints, message metrics, and activity tracking
@@ -483,6 +592,103 @@ pnpm docs:changes  # Regenerate the README "Recent Changes" block
 ## Deployment
 
 > 📋 **Deploying to production?** Read [`DEPLOYMENT_ROLLOUT.md`](./DEPLOYMENT_ROLLOUT.md) first — the new server refuses to start without `PII_ENCRYPTION_KEY`, and migration `0009` must run before encrypted writes.
+
+### Health endpoints
+
+Two endpoints, two jobs — mixing them is what makes failover slow:
+
+| Endpoint | Touches the database? | Use it for |
+| --- | --- | --- |
+| `GET /livez` | **No** | Failover routing and "is the site alive" monitors. Answers in milliseconds even when Neon is cold; `Cache-Control: no-store`. |
+| `GET /healthz` | Yes (`SELECT 1`) | Deep monitor only. Returns **503** when the database is unreachable. Never on the failover decision path, or a cold database becomes "the primary is down" and the backup waits for the same database. |
+
+Both carry `runtime` (`"vps"` or `"vercel"`) and `build` (the commit from `GIT_SHA`, falling back to `VERCEL_GIT_COMMIT_SHA`, else `"unknown"`), so a monitor can tell "we are running on the backup" from "we are on the primary", and a release gate can compare the commit that is actually serving with the one it just deployed:
+
+```bash
+curl -s https://example.com/livez | jq -r .runtime   # vps  → primary
+curl -s https://example.com/healthz | jq -r .build   # abc123 → matches the deploy
+```
+
+### Staff sign-in (Auth0)
+
+Optional OIDC login on `/login`, created by Auth0's MCP onboarding tool as the `PrimeCare` application (regular web, authorization code + PKCE). The password form stays as the recovery route.
+
+| Variable | Value |
+| --- | --- |
+| `AUTH0_DOMAIN` | `dev-kinrda1eg5t0oyqt.jp.auth0.com` |
+| `AUTH0_CLIENT_ID` / `AUTH0_CLIENT_SECRET` | from the Auth0 application |
+| `AUTH0_CALLBACK_URL` | `https://www.berkatinsani.id/api/auth0/callback` — must be listed verbatim under *Allowed Callback URLs* |
+| `AUTH0_ALLOWED_EMAILS` | comma-separated allowlist, e.g. `berkatinsani2000@gmail.com` |
+| `AUTH0_ALLOWED_DOMAIN` | optional: any verified address at this domain |
+
+The check fails closed: with both empty, nobody signs in through Auth0. An address that already belongs to an **admin row in `users`** is also accepted, so a colleague can be granted SSO by editing their record instead of redeploying — the lookup can only recognise an existing admin, never promote one, and a failed lookup counts as "no".
+
+**The started login survives a lost cookie.** `/start` writes `{verifier, next}` to Redis (`auth0:state:<state>`, 30 min) *and* sets the `__Host-` cookie; the callback accepts either, and consumes the server-side record on read so a replayed callback finds nothing. Before this, a browser that dropped the cookie turned a working SSO into "sesi login tidak cocok" — that was the observed production failure, not a theoretical one. Without Redis the cookie remains the only carrier. `/start` and `/callback` are rate-limited per IP (10 and 20 per minute).
+
+`/api/auth0/status` reports whether the tenant is configured (the login page uses it to decide whether to show the button). Leaving the variables empty on the Vercel mirror is deliberate: the backup serves the public site, and staff sign-in belongs on the primary.
+
+### Failover and monitoring
+
+Two endpoints and two backups, each doing one job:
+
+| Layer | What it is | Job |
+| --- | --- | --- |
+| **Primary** | This VM, behind the Cloudflare Tunnel (no public IP, no open HTTP port) | serve everything |
+| **Backup (writes)** | `primecare-clinic-reimagined.vercel.app`, same code and the same Neon database | keep accepting appointment submissions while the VM is down |
+| **Fallback (reads)** | `primecare-fallback.pages.dev` — one static page, no API, no data | tell the visitor what is happening and hand them WhatsApp |
+
+**A retried submission is stored once.** The browser generates an idempotency key per attempt (`client/src/lib/idempotency.ts`) and reuses it if the request has to be sent again; the server stores it under a unique index and returns the existing row with `duplicate: true` instead of writing a second request. That covers the timeout-then-retry case — the exact case a failover creates — and a patient double-tapping the button. A client that sends no key at all (an older cached bundle, a script) does not get a free pass: the server derives one from the submission itself (`h:` + SHA-256 of name, phone, service, date, time), so the same person asking for the same slot is still one record.
+
+**The limiter follows the runtime.** On the VM it is the shared Redis window (3 ms loopback). A serverless function has no loopback Redis, so `server/postgresRateLimiter.ts` keeps the counter in `rate_limit_hits` — one row per key per fixed window, bumped with an atomic upsert, pruned by the limiter itself. Without it, three submissions per process would be no limit at all once the platform runs several warm instances. The fixed window allows a boundary burst of up to 2× the limit; the CAPTCHA and honeypot sit in front of it.
+
+**Monitors (UptimeRobot, free plan, alerts by email):**
+
+| Monitor | Target | Alerts when |
+| --- | --- | --- |
+| situs hidup | `/livez`, keyword `"ok":true` | the keyword is missing |
+| masih di VPS | `/livez`, keyword `"runtime":"vps"` | traffic is being served by the backup |
+| backup hidup | `…vercel.app/livez` | the backup itself is down |
+| halaman utama | `/` | the page stops answering |
+| database | `/healthz` — every **60 minutes**, not 5 | deep check fails (503) |
+
+The database monitor is slow on purpose: each probe wakes Neon, and the free plan's 100 CU-hours do not survive a five-minute poll.
+
+**Drill (monthly).** Stop the app, not the tunnel, and watch the backup take over:
+
+```bash
+systemctl stop primecare
+curl -s https://example.com/livez | jq -r .runtime      # vps  → nothing, connection fails
+curl -s https://primecare-clinic-reimagined.vercel.app/livez | jq -r .runtime   # vercel
+systemctl start primecare
+```
+
+**Automatic failover (live).** `worker/failover.js` sits on `www.berkatinsani.id/*` and does the switch without a human: it proxies to the VM, and on 5xx, network failure or a 12 s timeout it replays the same request against the mirror, tagging the answer `x-served-by: vercel` and `x-failover-reason: …`. `x-served-by: vps` means the primary answered.
+
+Three details that are load-bearing:
+
+- **A second hostname.** The Worker forwards to `origin.berkatinsani.id`, not to the public name: a Worker that owns a hostname and fetches it re-enters itself (`error 1042`). The tunnel carries both hostnames, and `origin.` is never routed anywhere else.
+- **The body is cloned before the first attempt.** A request body can be read once; without the clone, a POST that fails over reaches the mirror empty and turns into a validation error instead of a recorded submission.
+- **Fail open is on** (`request_limit_fail_open: true` on the route). If the Worker's daily request quota runs out, Cloudflare bypasses it and the site keeps coming straight from the VM — failover disappears, the site does not. `wrangler deploy` resets that flag to `false` (it is not expressible in `wrangler.toml`), so deploy through `pnpm worker:deploy`, which re-applies it and reads it back.
+
+Measured, not assumed — `pnpm drill:failover` stops the app and reports:
+
+```
+baseline            runtime=vps     served-by=vps
+after stop          runtime=vercel  served-by=vercel   (1 s)
+homepage            status=200
+POST appointments   400 "Verifikasi keamanan diperlukan…"  ← the app answered, body intact
+after start         runtime=vps                        (4 s)
+```
+
+Everything the drill touches is restored on exit, including on Ctrl-C.
+
+**Quarterly:** `pnpm drill:coldstart --i-accept-downtime` stops the app long enough for Neon to suspend, then times the first deep request — the one case where a healthy VM can look dead to the Worker.
+
+To refresh the static fallback after editing `fallback-site/`:
+
+```bash
+pnpm fallback:deploy   # stamps the commit into the page footer, then verifies it
+```
 
 ### Build
 
@@ -502,6 +708,45 @@ Two startup behaviours matter operationally:
 
 - **Port discipline**: production binds `PORT` (default 3000) or **refuses to start** (`server/_core/listenPort.ts`). Development alone scans forward for a free port. Silently binding another port would leave the reverse proxy and the deploy health check talking to a _previous_ process — a false-green deploy that serves nothing.
 - **Exit codes**: a failed startup logs one structured `component: "startup"` line and exits non-zero, so systemd's restart policy and the post-boot self-check both see a real failure instead of a clean-looking shutdown.
+
+### Vercel (serverless deployment)
+
+The same Express application also runs as a Vercel function:
+`server/_core/app.ts` exports `createApp()`, `server/_core/index.ts` is the VM
+entry (systemd + Cloudflare Tunnel), and `server/vercelEntry.ts` is bundled by
+`scripts/buildVercelEntry.mjs` into `api/index.js` — the function entry.
+Bundling is required because the repo is ESM (`"type": "module"`) while the
+server code uses extensionless TS imports, which Vercel's Node builder emits
+verbatim and Node cannot resolve; the bundle inlines our modules and leaves only
+`node_modules` imports, exactly like the VM build. `vercel.json` builds the
+client with Vite, serves `dist/public` statically, and rewrites `/api/*`,
+`/healthz` and `/manus-storage/*` to the function — there is no second
+implementation to drift.
+
+Live mirror: **https://primecare-clinic-reimagined.vercel.app**
+
+```bash
+vercel link --project primecare-clinic-reimagined   # once
+vercel --prod
+```
+
+What differs from the VM deployment:
+
+- **No loopback Redis.** Leave `REDIS_URL` unset: rate limiting falls back to the
+  in-process limiter and the CAG caches become no-ops (every layer fails open by
+  design). Point it at a managed Redis in the function's region to restore them.
+- **No systemd units.** The watchdog, monthly restore drill, boot self-check and
+  backup timers remain on the VM; Vercel Cron can only call HTTP routes.
+- **Environment is mandatory.** Every variable `validateProductionEnv()` checks
+  (`DATABASE_URL`, `JWT_SECRET` ≥ 32 chars, a PII key, the storage settings, an
+  admin identity) must exist in the project's environment or the function
+  refuses to boot.
+- **No Cloudflare Tunnel needed**: Vercel terminates TLS and serves the domain
+  itself, so `cloudflared` and the `www` redirect stay on the VM path only.
+
+The VM remains the production deployment (it owns the systemd timers, the tunnel
+and the local Redis); the Vercel project is the serverless mirror of the same
+code.
 
 ### Production Operations (systemd)
 
@@ -619,10 +864,10 @@ A codebase verification pass was executed against the live repository on **2026-
 
 | Claim / Specification                      | Target in Codebase                          | Verification Method                                                                   |     Status      | Notes                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------- | :-------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Unit & Integration Tests**               | 243 passing, 1 skipped (29 files)           | `vitest run`                                                                          | ✅ **Verified** | 243 passed, 1 skipped across 29 test files, in ~12.1s (2026-11-29 re-run).                                                                                                                                                                                                                                                                   |
+| **Unit & Integration Tests**               | 347 passing, 1 skipped (39 files)           | `vitest run`                                                                          | ✅ **Verified** | 347 passed, 1 skipped across 37 test files, in ~19 s (2026-12-04 re-run).                                                                                                                                                                                                                                                                   |
 | **Type Checking**                          | Strict TypeScript 7                         | `tsc --noEmit`                                                                        | ✅ **Verified** | 0 errors across frontend and backend modules.                                                                                                                                                                                                                                                                                                |
 | **Production Build**                       | Client + Server bundles                     | `pnpm build`                                                                          | ✅ **Verified** | Vite client bundle (`dist/public/`) and esbuild ESM server (`dist/index.js`) generate cleanly.                                                                                                                                                                                                                                               |
-| **Database Schema**                        | 12 Postgres tables                          | `drizzle/schema.ts`                                                                   | ✅ **Verified** | Exactly 12 tables: `users`, `clinic_profiles`, `clinicians` (deprecated), `services`, `media_assets`, `appointment_requests`, `whatsapp_follow_up_activities`, `whatsapp_signature_templates`, `queue_entries`, `opening_schedules` (deprecated), `osd_settings`, `audit_logs`.                                                              |
+| **Database Schema**                        | 13 Postgres tables                          | `drizzle/schema.ts`                                                                   | ✅ **Verified** | Exactly 13 tables: `users`, `clinic_profiles`, `clinicians` (deprecated), `services`, `media_assets`, `appointment_requests`, `whatsapp_follow_up_activities`, `whatsapp_signature_templates`, `queue_entries`, `opening_schedules` (deprecated), `osd_settings`, `audit_logs`, `rate_limit_hits`.                                                              |
 | **tRPC API Procedures**                    | 40 API procedures (37 domain + 3 system)    | `server/routers/`                                                                     | ✅ **Verified** | 37 procedures across 8 domain sub-routers (`schedule`, `captcha`, `auth`, `appointments`, `clinic`, `queue`, `admin`, `assistant`) plus the system router (`health`, `notifyOwner`, `rateLimiterStatus`). Counted from the assembled `appRouter` and asserted against this table by `server/readmeFacts.test.ts`.                            |
 | **Rate Limiter Design**                    | Pluggable interface, fail-over degradation  | `server/rateLimiter.ts`, `server/redisRateLimiter.ts`, `server/rateLimiterFactory.ts` | ✅ **Verified** | In-memory **true sliding window** (per-key event logs, bounded memory, LRU-style eviction) plus a Redis sorted-set adapter sharing identical semantics; `REDIS_URL` selects the distributed one via the factory, which keeps the local limiter as its fail-over target — a Redis outage degrades the quota's _scope_, never its _existence_. |
 | **Security Headers**                       | CSP, HSTS, X-Frame-Options                  | `server/_core/index.ts`                                                               | ✅ **Verified** | Hardened custom middleware enforcing zero iframe embedding, strict CSP, and nosniff.                                                                                                                                                                                                                                                         |
@@ -717,14 +962,14 @@ A comprehensive adversarial security evaluation identified the following threat 
 
 _Auto-generated from the last commits on `main` by `pnpm docs:changes` — do not edit by hand._
 
-- `ca4f415` · 2026-12-02 · docs(users-ui): bootstrap rotation guidance
-- `935684b` · 2026-12-02 · fix(users): least-privilege default role
-- `cccca5a` · 2026-12-02 · feat(users): local account create/edit/delete + DB-backed login
-- `3f87c0f` · 2026-12-01 · chore(quality): due-diligence pass (typed panel, shared signature default, auth regression test)
-- `65e42d3` · 2026-12-01 · feat(ui): appointment follow-up moves to /admin/osd
-- `6061b2a` · 2026-12-01 · feat(ui): users page in sidebar; local admin renamed to Norman
-- `537ab50` · 2026-11-30 · feat(schedule): admin schedule editor + hardened legacy import
-- `e9938b1` · 2026-11-30 · Sync PrimeCare codebase and README to the Neon Postgres + S3 cutover
+- `7cc1df7` · 2026-12-05 · fix(auth): give the started login 30 minutes, not 10
+- `fa6f9e1` · 2026-12-05 · fix(auth): name the account that was refused, and stop handing JSON to people
+- `b2e7bed` · 2026-12-05 · chore(docs): test count after the Auth0 fixes
+- `166a2e7` · 2026-12-05 · fix(auth): usable Auth0 sign-in — public PKCE client, pinned auth routes
+- `e539464` · 2026-12-05 · fix(auth): keep the Auth0 subject inside the openId column
+- `263d852` · 2026-12-05 · docs: how the Auth0 sign-in is wired and how to add a colleague
+- `99ec3ad` · 2026-12-05 · feat(auth): allow an existing admin row to sign in through Auth0
+- `13a9436` · 2026-12-05 · feat(auth): Auth0 staff sign-in alongside the local accounts
 <!-- recent-changes:end -->
 
 ## Contributing

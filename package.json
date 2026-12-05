@@ -14,8 +14,17 @@
     "legacy:import": "tsx scripts/legacyImport.ts",
     "docs:verify": "node scripts/verifyReadme.mjs",
     "openrouter:smoke": "tsx scripts/openrouterSmoke.ts",
+    "cag:probe": "tsx scripts/cagLatencyProbe.ts",
     "docs:changes": "node scripts/updateReadmeChanges.mjs",
-    "audit": "pnpm audit --prod"
+    "audit": "pnpm audit --prod",
+    "paraphrase:probe": "tsx scripts/paraphraseProbe.ts",
+    "cag:asklog": "tsx scripts/askLogReport.ts",
+    "paraphrase:chain": "tsx scripts/paraphraseChainProbe.ts",
+    "vercel:function": "node scripts/buildVercelEntry.mjs",
+    "fallback:deploy": "bash scripts/deployFallback.sh",
+    "drill:failover": "bash scripts/drillFailover.sh",
+    "drill:coldstart": "bash scripts/drillColdStart.sh",
+    "worker:deploy": "bash scripts/workerDeploy.sh"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.693.0",
